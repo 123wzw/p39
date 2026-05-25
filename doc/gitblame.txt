@@ -1,0 +1,182 @@
+*gitblame.txt*   GitBlameLine - 异步显示当前行的 Git 提交信息
+
+==============================================================================
+CONTENTS                                                  *gitblame-contents*
+
+  1. Intro ....................... |gitblame-intro|
+  2. Commands .................... |gitblame-commands|
+  3. Diff 功能 ................... |gitblame-diff|
+  4. Auto Trigger ................ |gitblame-auto|
+  5. Mappings .................... |gitblame-mappings|
+  6. Options ..................... |gitblame-options|
+  7. Statusline Integration ...... |gitblame-statusline|
+  8. Functions ................... |gitblame-functions|
+
+==============================================================================
+1. Intro                                                    *gitblame-intro*
+
+GitBlameLine 是一个轻量 Vim 插件，通过调用 `git blame` 命令解析当前行的
+提交信息（作者、时间、提交信息摘要）。
+
+特性：
+  * 异步（job_start / jobstart / libuv），不阻塞 UI
+  * 光标停留 debounce：光标停止 300ms 后才查询，避免大文件卡顿
+  * 三种显示方式：
+    - 状态栏回显（echo/命令行区域）
+    - 浮动窗口（Neovim 0.4+）
+    - 垂直分屏显示 Diff（git show）
+  * 5 秒缓存：连续查询同一行时跳过 git 调用
+
+依赖：
+  * Vim 8+ 或 Neovim 0.4+（支持 job / timer）
+  * 系统中安装了 `git`
+  * 当前编辑的文件位于一个 Git 仓库中
+
+==============================================================================
+2. Commands                                            *gitblame-commands*
+
+:GitBlameLine [{mode}]                              *:GitBlameLine*
+    显示当前行的 git blame 信息（异步，不阻塞）。
+    可选参数 {mode}：
+
+        statusline    在命令行/状态栏区域 echo 显示（默认）
+        float         在浮动窗口中显示（Neovim 0.4+）
+
+    省略参数时，使用 `g:gitblame_mode` 指定的显示方式。
+
+:GitBlameLineFloat                                 *:GitBlameLineFloat*
+    等同于 `:GitBlameLine float`。
+
+:GitBlameLineAutoToggle                         *:GitBlameLineAutoToggle*
+    切换自动触发的开/关状态，回显 "GitBlame auto: ON/OFF"。
+
+:GitBlameDiff                                          *:GitBlameDiff*
+    垂直分屏显示当前行所在提交的完整 diff（通过 `git show` 获取）。
+    如果当前行的 blame 信息已缓存，直接使用缓存中的 hash；否则先异步查询
+    blame 获取 hash，再异步获取 diff。Diff 内容以 filetype=diff 显示在右侧
+    垂直分屏中，宽度为屏幕的 50%。
+
+==============================================================================
+3. Diff 功能                                                *gitblame-diff*
+
+`:GitBlameDiff` 命令提供查看当前行所在提交的完整 diff 的功能。
+
+工作流程：
+    1. 检查缓存中是否已有当前行的 commit hash
+    2. 若缓存命中 → 直接异步调用 `git show <hash>` 获取 diff
+    3. 若缓存未命中 → 先异步调用 `git blame` 获取 hash，再触发 `git show`
+    4. diff 返回后，在右侧垂直分屏中显示（宽度 50%）
+    5. 自动跳转到第一处 `@@` 差异标记
+
+Diff 窗口特性：
+    * filetype=diff，支持语法高亮
+    * 只读（modifiable=0）
+    * 关闭时自动 wipe buffer
+    * 再次调用 :GitBlameDiff 会关闭旧窗口，打开新窗口
+
+==============================================================================
+4. Auto Trigger                                            *gitblame-auto*
+
+默认开启。当 `g:gitblame_auto = 1` 时，插件注册以下自动命令：
+
+    CursorHold   *   正常模式下光标停止移动 &updatetime 后触发
+    CursorHoldI  *   插入模式下光标停止后触发
+
+流程：
+    1. 光标移动 → 触发 CursorHold
+    2. 启动 debounce 计时器（默认 300ms，可通过 g:gitblame_debounce_ms 调节）
+    3. 300ms 内光标未移动 → 异步调用 `git blame -L N,N --porcelain`
+    4. 结果返回后写入缓存，按 `g:gitblame_auto_mode` 或 `g:gitblame_mode` 显示
+    5. 5 秒内同一行不再重复调用 git（缓存命中）
+
+光标快速移动时，上一个 job 会被取消，不会堆积查询。
+
+==============================================================================
+5. Mappings                                            *gitblame-mappings*
+
+默认映射（可通过 `g:gitblame_no_mappings` 关闭）：
+
+    <Leader>gb    :GitBlameLine<CR>
+    <Leader>gf    :GitBlameLineFloat<CR>
+    <Leader>gd    :GitBlameDiff<CR>
+
+==============================================================================
+6. Options                                              *gitblame-options*
+
+g:gitblame_mode                                          *g:gitblame_mode*
+    默认显示模式，字符串，可选值："statusline"（默认）或 "float"。
+    示例： >
+        let g:gitblame_mode = 'float'
+<
+
+g:gitblame_no_mappings                                  *g:gitblame_no_mappings*
+    设为 1 则不创建默认键位映射。
+    示例： >
+        let g:gitblame_no_mappings = 1
+<
+
+g:gitblame_auto                                          *g:gitblame_auto*
+    是否开启光标停留自动触发。默认 1（开启）。
+    设为 0 关闭自动触发，仅可通过 :GitBlameLine 手动查询。
+    示例： >
+        let g:gitblame_auto = 0
+<
+
+g:gitblame_debounce_ms                              *g:gitblame_debounce_ms*
+    自动触发的 debounce 延迟，单位毫秒。默认 300。
+    数值越小响应越快，但光标移动时产生的 git 调用越多。
+    示例： >
+        let g:gitblame_debounce_ms = 500
+<
+
+g:gitblame_auto_mode                                  *g:gitblame_auto_mode*
+    自动触发时使用的显示模式。默认为空字符串（与 g:gitblame_mode 相同）。
+    设为 "statusline" 或 "float" 可覆盖自动触发的显示方式。
+    示例： >
+        let g:gitblame_auto_mode = 'float'
+<
+
+==============================================================================
+7. Statusline Integration                      *gitblame-statusline*
+
+若希望在状态栏（statusline）上持久显示当前行的 blame 摘要，可将
+`gitblame#statusline_expr()` 嵌入到 `'statusline'` 选项中。示例： >
+
+    set statusline+=%{gitblame#statusline_expr()}
+<
+该表达式直接读取缓存，零开销。缓存由自动触发或手动命令填充。
+
+==============================================================================
+8. Functions                                          *gitblame-functions*
+
+gitblame#show(mode)                                       *gitblame#show()*
+    入口函数：根据 mode ('statusline' | 'float') 启动异步查询。
+
+gitblame#diff()                                           *gitblame#diff()*
+    Diff 功能入口：异步获取当前行所在提交的 diff，并在垂直分屏中显示。
+    优先使用缓存中的 hash；缓存未命中时先异步查询 blame。
+
+gitblame#auto(mode)                                       *gitblame#auto()*
+    自动触发入口：走 debounce + 缓存。由 CursorHold 自动命令调用。
+
+gitblame#statusline()                               *gitblame#statusline()*
+    手动触发：以 statusline 模式启动异步查询。
+
+gitblame#floatwin()                                   *gitblame#floatwin()*
+    手动触发：以 float 模式启动异步查询。
+
+gitblame#current_line_info([use_cache])           *gitblame#current_line_info()*
+    同步接口（向后兼容），优先返回缓存；缓存未命中返回上次缓存或 `{}`。
+    注意：此函数不再阻塞调用 git，只读取缓存。
+
+gitblame#format(info)                                   *gitblame#format()*
+    将 blame 信息字典格式化为单行可读字符串。
+
+gitblame#statusline_expr()                       *gitblame#statusline_expr()*
+    返回适合嵌入 `'statusline'` 的短字符串，零开销（读缓存）。
+
+gitblame#CompleteMode(...)                      *gitblame#CompleteMode()*
+    `:GitBlameLine` 命令的补全函数。
+
+==============================================================================
+ vim:tw=78:ts=8:noet:ft=help:norl:
